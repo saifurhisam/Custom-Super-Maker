@@ -18,7 +18,7 @@ jobs:
   repack-super:
     runs-on: ubuntu-24.04
     permissions:
-      contents: read
+      contents: write
     steps:
     - name: Checkout repository
       uses: actions/checkout@v4
@@ -111,11 +111,23 @@ jobs:
         cd work
         ../lpunpack_and_lpmake/lpdump repacked_super.img > repacked_lpdump.txt 2>&1 || simg2img repacked_super.img repacked_raw.img && ../lpunpack_and_lpmake/lpdump repacked_raw.img > repacked_lpdump.txt
         cat repacked_lpdump.txt
+        rm -f stock_super_sparse.img custom_system.img repacked_raw.img
         mv repacked_super.img super.img
         TAR_NAME="repacked_super_$(date +%Y%m%d).tar"
         tar -cvf "$TAR_NAME" super.img
-        ls -lh "$TAR_NAME"
-        echo "TAR_PATH=work/$TAR_NAME" >> $GITHUB_ENV
+        rm -f super.img
+        xz -T0 -v "$TAR_NAME"
+        ls -lh
+        echo "TAR_PATH=work/${TAR_NAME}.xz" >> $GITHUB_ENV
+
+    - name: Upload to GitHub Release
+      uses: softprops/action-gh-release@v2
+      with:
+        tag_name: super-build-${{ github.run_id }}
+        name: Repacked super LineageOS 22.2 vanilla EXT4 (EZH2 stock)
+        files: ${{ env.TAR_PATH }}
+      env:
+        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
     - name: Upload artifact
       uses: actions/upload-artifact@v4
