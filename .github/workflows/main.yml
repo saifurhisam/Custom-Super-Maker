@@ -16,7 +16,7 @@ on:
 
 jobs:
   repack-super:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     permissions:
       contents: read
     steps:
@@ -36,7 +36,7 @@ jobs:
     - name: Install dependencies
       run: |
         sudo apt-get update
-        sudo apt-get install -y android-sdk-libsparse-utils tar xz-utils liblz4-tool unzip p7zip-full file wget curl jq gzip
+        sudo apt-get install -y android-sdk-libsparse-utils tar xz-utils lz4 unzip p7zip-full file wget curl jq gzip
         mkdir -p work tools
         wget -q -O tools/samloader.zip "https://github.com/topjohnwu/samloader-rs/releases/download/3.0.0/samloader-v3.0.0-linux-x86_64.zip"
         unzip -o -j tools/samloader.zip samloader -d tools/
