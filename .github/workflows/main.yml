@@ -1,57 +1,24 @@
-name: Android Super Repack (Universal FS)
+name: Android Super Repack (Clean)
 
 on:
   workflow_dispatch:
     inputs:
-      device_preset:
-        description: 'Select Stock Firmware Source'
-        required: true
-        default: 'none'
-        type: choice
-        options:
-        - 'none (Use Custom URL below)'
-        - 'Samsung A04s (64GB)'
-        - 'Samsung A12s A127F'
-        - 'Samsung A15 (128/256GB)'
-      stock_firmware_url:
-        description: 'Custom Stock Firmware URL (Required if preset is none)'
-        required: false
-        type: string
-      custom_system_url:
-        description: 'Custom ROM URL (LineageOS, etc.)'
+      gsi_url:
+        description: 'GSI package URL (.7z/.zip/.img/.xz/.gz)'
         required: true
         type: string
-      upload_to_release:
-        description: 'Upload to Release?'
+        default: 'https://sourceforge.net/projects/misterztr-gsi/files/LineageOS/Android%2015/LineageOS-22.2-20260105-VANILLA-EXT4-GSI.7z/download'
+      firmware_version:
+        description: 'Samsung firmware string PDA/CSC/MODEM/BL'
         required: true
-        type: boolean
-        default: false
-      empty_product:
-        description: 'Use empty product.img (-e)'
-        required: false
-        type: boolean
-        default: false
-      empty_system_ext:
-        description: 'Use empty system_ext.img (-x)'
-        required: false
-        type: boolean
-        default: false
-      silent_mode:
-        description: 'Silent mode (-s)'
-        required: false
-        type: boolean
-        default: true
-      writable:
-        description: 'Make partitions writable (-w)'
-        required: false
-        type: boolean
-        default: false
+        type: string
+        default: 'A047FXXSGEZH2/A047FODMGEZG1/A047FXXSGEZH1/A047FXXSGEZH2'
 
 jobs:
   repack-super:
     runs-on: ubuntu-latest
     permissions:
-      contents: write
+      contents: read
     steps:
     - name: Checkout repository
       uses: actions/checkout@v4
@@ -66,251 +33,95 @@ jobs:
         large-packages: true
         swap-storage: true
 
-    - name: Install Dependencies
+    - name: Install dependencies
       run: |
         sudo apt-get update
-        sudo apt-get install -y android-sdk-libsparse-utils tar xz-utils liblz4-tool unzip p7zip-full file wget curl megatools f2fs-tools erofs-utils python3-pip
-        pip install gdown
-        curl -fsSL https://get.docker.com -o get-docker.sh
-        sudo sh get-docker.sh
+        sudo apt-get install -y android-sdk-libsparse-utils tar xz-utils liblz4-tool unzip p7zip-full file wget curl jq gzip
+        mkdir -p work tools
+        wget -q -O tools/samloader.zip "https://github.com/topjohnwu/samloader-rs/releases/download/3.0.0/samloader-v3.0.0-linux-x86_64.zip"
+        unzip -o -j tools/samloader.zip samloader -d tools/
+        chmod +x tools/samloader repacksuper.sh
+        chmod +x lpunpack_and_lpmake/* || true
+        ls -la tools/ lpunpack_and_lpmake/
 
-    - name: Verify and Prepare Script
+    - name: Download stock firmware AP via samloader
       run: |
-        if [ ! -f "./repacksuper.sh" ]; then echo "✗ Error: repacksuper.sh not found" && exit 1; fi
-        chmod +x ./repacksuper.sh
-        mkdir -p work
-
-    - name: Download Base Firmware
-      run: |
+        set -e
         cd work
-        PRESET="${{ github.event.inputs.device_preset }}"
-        URL="${{ github.event.inputs.stock_firmware_url }}"
-
-        echo "==> Downloading Base Firmware..."
-        if [[ "$PRESET" == "Samsung A04s (64GB)" ]]; then
-          gdown --quiet --output stock_firmware.zip '1C9GtYTn1EZ4sQN7qfJeWN6gxDj_WbgY-'
-        elif [[ "$PRESET" == "Samsung A12s A127F" ]]; then
-          gdown --quiet --output stock_firmware.zip '1J38ATKSjoVN2yqVc_GF6JD9GKaPuhK2g'
-        elif [[ "$PRESET" == "Samsung A15 (128/256GB)" ]]; then
-          gdown --quiet --output stock_firmware.zip '12FoeBkPDHddj4lzd-T6pjHRQ8Ey3c2U8'
-        elif [ -n "$URL" ]; then
-          if [[ $URL == *"mega.nz"* ]]; then megadl -o stock_firmware.zip "$URL"; else wget -q --content-disposition -O stock_firmware.zip "$URL"; fi
-        else
-          echo "::error::No device preset or URL selected." && exit 1
-        fi
-
-        if [ ! -s "stock_firmware.zip" ]; then echo "✗ Error: Firmware download failed." && exit 1; fi
-
-        echo "==> Extracting AP file..."
-        AP_FILENAME=$(unzip -l "stock_firmware.zip" | grep -i -o -E "AP_.*\.tar\.md5" | head -n 1)
-        unzip -o -j "stock_firmware.zip" "$AP_FILENAME"
-        rm "stock_firmware.zip"
-
-        echo "==> Extracting super.img.lz4..."
-        tar -xvf "$AP_FILENAME" --wildcards '*super.img*.lz4'
-        rm "$AP_FILENAME"
-
-        echo "==> Decompressing LZ4..."
+        ../tools/samloader download -m SM-A047F -r BKD -v "${{ github.event.inputs.firmware_version }}" -s ap -j 16 -d fw
+        find fw -type f | sort
+        AP_FILE=$(find fw -name 'AP_*.tar.md5' | head -n 1)
+        echo "AP_FILE=$AP_FILE"
+        tar -xvf "$AP_FILE" --wildcards '*super.img*.lz4'
+        rm -f "$AP_FILE"
         SUPER_LZ4=$(ls *super.img*.lz4 | head -n 1)
         lz4 -d "$SUPER_LZ4" stock_super_sparse.img
-        rm "$SUPER_LZ4"
+        rm -f "$SUPER_LZ4"
+        rm -rf fw
+        ls -lh
 
-    - name: Download and Extract Custom System
+    - name: Download and extract GSI
       run: |
+        set -e
         cd work
-        echo "==> Downloading Custom ROM..."
-        ROM_URL="${{ github.event.inputs.custom_system_url }}"
-        wget -O custom_rom_package "$ROM_URL"
-
-        CLEAN_URL="${ROM_URL%%\?*}"
-        ROM_NAME=$(basename "$CLEAN_URL")
-        echo "Detected ROM Name: $ROM_NAME"
-        echo "ROM_NAME=$ROM_NAME" >> $GITHUB_ENV
-
+        wget -O custom_rom_package "${{ github.event.inputs.gsi_url }}"
         FILE_DESC=$(file -b custom_rom_package)
-        echo "Detected File Type: $FILE_DESC"
-
-        if [[ "$FILE_DESC" == *"XZ compressed"* ]]; then
-            mv custom_rom_package c.img.xz
-            unxz c.img.xz
-            mv c.img custom_system.img
-
-        elif [[ "$FILE_DESC" == *"Zip archive"* ]]; then
-            unzip -o custom_rom_package
-
-        elif [[ "$FILE_DESC" == *"7-zip archive"* ]]; then
-            7z x custom_rom_package
-
-        elif [[ "$FILE_DESC" == *"gzip compressed"* ]]; then
-            mv custom_rom_package c.img.gz
-            gzip -d c.img.gz
-            mv c.img custom_system.img
-
-        else
-            echo "Assuming raw image..."
-            mv custom_rom_package custom_system.img
+        echo "Detected: $FILE_DESC"
+        if echo "$FILE_DESC" | grep -qi "7-zip"; then
+          7z x -y custom_rom_package
+        elif echo "$FILE_DESC" | grep -qi "Zip archive"; then
+          unzip -o custom_rom_package
+        elif echo "$FILE_DESC" | grep -qi "XZ compressed"; then
+          mv custom_rom_package c.img.xz && unxz c.img.xz && mv c.img custom_system.img
+        elif echo "$FILE_DESC" | grep -qi "gzip compressed"; then
+          mv custom_rom_package c.img.gz && gzip -d c.img.gz && mv c.img custom_system.img
         fi
-
-        if [ ! -f "custom_system.img" ]; then
-            echo "==> Searching for extracted .img file..."
-            IMG_FILE=$(find . -type f -name "*.img" ! -name "stock_super_sparse.img" -printf "%s\t%p\n" | sort -n | tail -1 | cut -f2-)
-
-            if [ -z "$IMG_FILE" ]; then
-                echo "✗ Error: No .img file found after extraction!"
-                ls -R
-                exit 1
-            fi
-
-            echo "==> Found image: $IMG_FILE"
-            mv "$IMG_FILE" custom_system.img
+        if [ ! -f custom_system.img ]; then
+          IMG_FILE=$(find . -type f -name "*.img" ! -name "stock_super_sparse.img" -printf "%s\t%p\n" | sort -n | tail -1 | cut -f2-)
+          echo "GSI image: $IMG_FILE"
+          mv "$IMG_FILE" custom_system.img
         fi
+        rm -f custom_rom_package
+        ls -lh
+        file custom_system.img || true
 
-        echo "==> Custom system image prepared: custom_system.img"
-
-    - name: Download ASRControl APK
-      run: |
-        cd work
-        echo "==> Downloading ASRControl APK..."
-        wget -O ASRControl.apk "https://github.com/minhmc2007/minhmc2007/releases/download/v0.0.1/app-debug.apk"
-        if [ ! -s "ASRControl.apk" ]; then echo "✗ Warning: APK download failed or empty. Injection will skip."; fi
-
-    - name: Ensure Raw Image
+    - name: Ensure raw GSI image for repacksuper
       run: |
         cd work
         mv custom_system.img custom_system.orig
-        if simg2img custom_system.orig custom_system.img; then
+        if simg2img custom_system.orig custom_system.img 2>/dev/null; then
           echo "Converted sparse to raw."
-          rm custom_system.orig
+          rm -f custom_system.orig
         else
-          echo "Image is likely already raw or EROFS. Using original."
+          echo "Image is already raw. Using original."
           mv custom_system.orig custom_system.img
         fi
+        ls -lh
 
-    - name: System Modification (APK, Branding, pfetch)
+    - name: Run repacksuper (plain, no injections)
       run: |
+        set -e
+        ./repacksuper.sh -r "$(pwd)/work" -s work/stock_super_sparse.img work/custom_system.img work/repacked_super.img
+        ls -lh work/
+        file work/repacked_super.img
+
+    - name: Verify repacked super and package tar
+      run: |
+        set -e
         cd work
-        echo "==> Starting Docker for System Modification..."
-
-        wget -O pfetch "https://raw.githubusercontent.com/dylanaraps/pfetch/refs/heads/master/pfetch"
-
-        docker run --rm --privileged \
-          -v "$(pwd):/work" \
-          -e ROM_NAME="${{ env.ROM_NAME }}" \
-          ubuntu:24.04 \
-          bash -c '
-            set -e
-            apt-get update -qq && apt-get install -y -qq e2fsprogs util-linux file erofs-utils android-sdk-libsparse-utils
-            cd /work
-
-            echo "==> Using erofs-utils version:"
-            fsck.erofs -V
-
-            FS_TYPE=$(blkid -o value -s TYPE custom_system.img 2>/dev/null || echo "unknown")
-            if [ "$FS_TYPE" = "unknown" ]; then
-                if file custom_system.img | grep -q "EROFS"; then FS_TYPE="erofs"; fi
-            fi
-            echo "==> Filesystem detected: $FS_TYPE"
-
-            inject_files() {
-                local MOUNT_DIR=$1
-                local TARGET_DIR="$MOUNT_DIR/system/app"
-                if [ ! -d "$TARGET_DIR" ]; then TARGET_DIR="$MOUNT_DIR/app"; fi
-
-                if [ -f "ASRControl.apk" ]; then
-                    mkdir -p "$TARGET_DIR/ASRControl"
-                    cp ASRControl.apk "$TARGET_DIR/ASRControl/ASRControl.apk"
-                    chmod 755 "$TARGET_DIR/ASRControl"
-                    chmod 644 "$TARGET_DIR/ASRControl/ASRControl.apk"
-                    echo "--> APK Injected."
-                fi
-
-                local BIN_DIR="$MOUNT_DIR/system/bin"
-                if [ ! -d "$BIN_DIR" ]; then BIN_DIR="$MOUNT_DIR/bin"; fi
-
-                cp pfetch "$BIN_DIR/pfetch"
-                chmod 755 "$BIN_DIR/pfetch"
-                echo "--> Binary Injection Complete."
-
-                local PROP_FILE="$MOUNT_DIR/system/build.prop"
-                if [ ! -f "$PROP_FILE" ]; then PROP_FILE="$MOUNT_DIR/build.prop"; fi
-
-                if [ -f "$PROP_FILE" ]; then
-                    sed -i "s|ro\.build\.id=.*|ro.build.display.id=Built.By.Minh2077.Script|g" "$PROP_FILE"
-                    if ! grep -q "ro.repack.author" "$PROP_FILE"; then
-                        echo "" >> "$PROP_FILE"
-                        echo "ro.repack.version=v1.0" >> "$PROP_FILE"
-                        echo "ro.repack.author=Minhmc2077" >> "$PROP_FILE"
-                        echo "ro.repack.fs=$FS_TYPE" >> "$PROP_FILE"
-                        echo "ro.repack.gsi=$ROM_NAME" >> "$PROP_FILE"
-                        echo "ro.repack.asr_control=true" >> "$PROP_FILE"
-                        echo "ro.repack.extras=pfetch" >> "$PROP_FILE"
-                    fi
-                fi
-            }
-
-            if [ "$FS_TYPE" = "ext4" ]; then
-              echo "==> Handling EXT4..."
-              echo "--> Extending image size..."
-              truncate -s +2G custom_system.img
-
-              echo "--> Resizing filesystem..."
-              resize2fs -f custom_system.img
-
-              echo "--> Unsharing blocks..."
-              e2fsck -y -E unshare_blocks custom_system.img || [ $? -le 1 ]
-
-              mkdir -p /mnt/sys
-              mount -o loop custom_system.img /mnt/sys
-              inject_files "/mnt/sys"
-              umount /mnt/sys
-
-              echo "--> Shrinking image..."
-              e2fsck -f -y custom_system.img || [ $? -le 1 ]
-              resize2fs -M custom_system.img
-
-            elif [ "$FS_TYPE" = "erofs" ]; then
-              echo "==> Handling EROFS..."
-              fsck.erofs --extract=extracted_system custom_system.img
-              inject_files "extracted_system"
-              mkfs.erofs -zlz4hc custom_system_new.img extracted_system
-              mv custom_system_new.img custom_system.img
-              rm -rf extracted_system
-            fi
-          '
-
-    - name: Run Repack
-      run: |
-        FLAGS="-r $(pwd)/work"
-        if [ "${{ github.event.inputs.silent_mode }}" == "true" ]; then FLAGS="$FLAGS -s"; fi
-        if [ "${{ github.event.inputs.empty_product }}" == "true" ]; then FLAGS="$FLAGS -e"; fi
-        if [ "${{ github.event.inputs.empty_system_ext }}" == "true" ]; then FLAGS="$FLAGS -x"; fi
-        if [ "${{ github.event.inputs.writable }}" == "true" ]; then FLAGS="$FLAGS -w"; fi
-
-        echo "Running with flags: $FLAGS"
-        ./repacksuper.sh $FLAGS work/stock_super_sparse.img work/custom_system.img work/repacked_super.img
-
-    - name: Create Tarball
-      id: package
-      run: |
-        cd work
-        if [ ! -f "repacked_super.img" ]; then echo "✗ Error: Repack failed, image not found." && exit 1; fi
+        ../lpunpack_and_lpmake/lpdump repacked_super.img > repacked_lpdump.txt 2>&1 || simg2img repacked_super.img repacked_raw.img && ../lpunpack_and_lpmake/lpdump repacked_raw.img > repacked_lpdump.txt
+        cat repacked_lpdump.txt
         mv repacked_super.img super.img
         TAR_NAME="repacked_super_$(date +%Y%m%d).tar"
         tar -cvf "$TAR_NAME" super.img
-        echo "tar_path=work/$TAR_NAME" >> $GITHUB_OUTPUT
+        ls -lh "$TAR_NAME"
+        echo "TAR_PATH=work/$TAR_NAME" >> $GITHUB_ENV
 
-    - name: Upload Artifact
+    - name: Upload artifact
       uses: actions/upload-artifact@v4
       with:
         name: repacked-super-image
-        path: ${{ steps.package.outputs.tar_path }}
+        path: |
+          ${{ env.TAR_PATH }}
+          work/repacked_lpdump.txt
         retention-days: 7
-
-    - name: Upload Release
-      if: github.event.inputs.upload_to_release == 'true'
-      uses: softprops/action-gh-release@v2
-      with:
-        tag_name: build-${{ github.run_id }}
-        files: ${{ steps.package.outputs.tar_path }}
-      env:
-        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
